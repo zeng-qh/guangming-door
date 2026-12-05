@@ -869,20 +869,46 @@ public sealed class DoorGateway
     {
         var t = new TestResult { DeviceGuidSource = store.Current.DeviceGuidSource };
 
-        // ① 登录（强制重新登录，真正验证账号密码）
-        var login = await GetTokenAsync(true, ct);
-        t.Steps.Add(new TestStep
+        // ① 登录验证。
+        // 【2026-12-05 稳定性修复】Replay 模式绝不调用 gm_login：
+        //   每次登录都会轮换服务端 token，把抓包密文里的会话立刻作废，这是"开门用着用着
+        //   就 426"的元凶。Replay 开门只依赖抓包密文，不需要也不应该登录。
+        //   Login 模式才真正验证账号密码。
+        LoginResult login;
+        if (!IsLogin)
         {
-            Name = "登录",
-            Ok = login.Ok,
-            Detail = login.Ok
-                ? "账号密码正确，user_id=" + login.UserId + "，token=" + login.TokenMasked
-                : (login.Code ?? "") + " " + (login.Message ?? "登录失败")
-        });
-        if (!login.Ok)
+            // Replay/Plaintext：不触碰登录接口，直接标记为已配置（账号密码是否填写由设置的 Configured 保证）
+            login = new LoginResult
+            {
+                Ok = true,
+                FromCache = true,
+                UserId = _opt.UserId,
+                TokenMasked = "（Replay 模式不使用 token）",
+                Message = "Replay 模式跳过登录以保护抓包会话"
+            };
+            t.Steps.Add(new TestStep
+            {
+                Name = "登录",
+                Ok = true,
+                Detail = "Replay 抓包密文模式：不调用登录（登录会轮换 token 使密文失效），会话由抓包密文承载"
+            });
+        }
+        else
         {
-            t.Hint = "登录失败，请检查账号和密码。若密码留空表示沿用已保存的密码。";
-            return t;
+            login = await GetTokenAsync(true, ct);
+            t.Steps.Add(new TestStep
+            {
+                Name = "登录",
+                Ok = login.Ok,
+                Detail = login.Ok
+                    ? "账号密码正确，user_id=" + login.UserId + "，token=" + login.TokenMasked
+                    : (login.Code ?? "") + " " + (login.Message ?? "登录失败")
+            });
+            if (!login.Ok)
+            {
+                t.Hint = "登录失败，请检查账号和密码。若密码留空表示沿用已保存的密码。";
+                return t;
+            }
         }
         if (login.UserId > 0) store.CacheDoors(login.UserId, new List<DoorConfig>());
 
